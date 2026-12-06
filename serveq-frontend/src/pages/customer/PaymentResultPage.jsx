@@ -10,9 +10,11 @@ export default function PaymentResultPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
-  const status = searchParams.get('status'); // 'success' or 'failed'
+  const status = searchParams.get('status'); // 'success' | 'payment-failed' | 'order-failed' | 'failed'
   const orderId = searchParams.get('orderId');
+  const reason = searchParams.get('reason');
   const isSuccess = status === 'success';
+  const isOrderFailed = status === 'order-failed';
 
   const [countdown, setCountdown] = useState(REDIRECT_DELAY);
   const confettiFiredRef = useRef(false);
@@ -32,22 +34,22 @@ export default function PaymentResultPage() {
     }
   }, [isSuccess]);
 
-  // Countdown → auto-redirect
+  // Countdown → auto-redirect (success only)
   useEffect(() => {
-    if (!orderId) return;
+    if (!isSuccess || !orderId) return;
 
     const timer = setInterval(() => {
       setCountdown((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [orderId]);
+  }, [isSuccess, orderId]);
 
   useEffect(() => {
-    if (!orderId) return;
+    if (!isSuccess || !orderId) return;
     if (countdown !== 0) return;
     navigate(`/order/${orderId}`, { replace: true });
-  }, [countdown, orderId, navigate]);
+  }, [isSuccess, countdown, orderId, navigate]);
 
   const handleGoToOrder = () => {
     if (orderId) {
@@ -87,14 +89,22 @@ export default function PaymentResultPage() {
           isSuccess ? 'text-green-700' : 'text-red-700'
         }`}
       >
-        {isSuccess ? 'Payment Successful!' : 'Payment Failed'}
+        {isSuccess
+          ? 'Payment Successful!'
+          : isOrderFailed
+            ? 'Order Failed'
+            : 'Payment Failed'}
       </h1>
 
       {/* Subtitle */}
       <p className="text-gray-500 text-sm text-center max-w-xs mb-6">
         {isSuccess
           ? "Your order has been placed and payment confirmed. You\u2019ll be redirected to your order tracker shortly."
-          : 'Something went wrong with your payment. No money has been deducted. Please try again.'}
+          : reason
+            ? reason
+            : isOrderFailed
+              ? 'We could not place your order right now. No payment has been charged. Please review your cart and try again.'
+              : 'Something went wrong with your payment. No money has been deducted (any debited amount is refunded automatically). Please try again.'}
       </p>
 
       {/* Countdown (success only) */}

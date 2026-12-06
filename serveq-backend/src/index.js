@@ -4,6 +4,7 @@ const cors = require('cors');
 const rateLimit = require('express-rate-limit');
 const helmet = require('helmet');
 const morgan = require('morgan');
+const { logError } = require('./utils/logger');
 
 const authRoutes = require('./routes/auth');
 const restaurantRoutes = require('./routes/restaurant');
@@ -38,7 +39,11 @@ app.use(cors({
   }
 }));
 
-app.use(express.json());
+app.use(express.json({
+  verify: (req, _res, buf) => {
+    req.rawBody = buf;
+  },
+}));
 
 // Log only errors using morgan
 app.use(morgan('dev', { skip: (req, res) => res.statusCode < 400 }));
@@ -85,12 +90,19 @@ app.use((req, res) => {
 });
 
 // ── Global error handler ─────────────────────────────────────────────────────
-app.use((err, req, res, next) => {
-  console.error('Unhandled error:', err);
+app.use((err, req, res, _next) => {
+  logError('unhandled_express_error', err, {
+    method: req.method,
+    path: req.originalUrl,
+  });
   res.status(500).json({ error: 'Internal server error' });
 });
 
-app.listen(PORT, () => {
-  console.log(`🚀 ServeQ backend running on http://localhost:${PORT}`);
-  console.log(`   Health check → http://localhost:${PORT}/api/health`);
-});
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`🚀 ServeQ backend running on http://localhost:${PORT}`);
+    console.log(`   Health check → http://localhost:${PORT}/api/health`);
+  });
+}
+
+module.exports = app;

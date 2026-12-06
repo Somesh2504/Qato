@@ -16,6 +16,7 @@ export default function CheckoutPage() {
   const [orderType, setOrderType] = useState('eat');
   const [processing, setProcessing] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [failureType, setFailureType] = useState('order-failed'); // 'order-failed' | 'payment-failed'
 
   const subtotal = getTotal();
   const total = subtotal;
@@ -52,8 +53,9 @@ export default function CheckoutPage() {
     fetchRestaurantName();
   }, [restaurantId, restaurantName]);
 
-  const setFailure = (message) => {
+  const setFailure = (message, type = 'order-failed') => {
     const friendly = message || 'Something went wrong. Please try again.';
+    setFailureType(type);
     setErrorMessage(friendly);
     toast.error(friendly);
   };
@@ -204,7 +206,16 @@ export default function CheckoutPage() {
       });
 
       if (!verifyData?.success) {
-        navigate(`/payment-result?status=failed&orderId=${orderId}`, { replace: true });
+        await api.post('/payments/mark-failed', {
+          order_id: orderId,
+          reason: verifyData?.error || 'Signature verification failed',
+        }).catch(() => {});
+        navigate(
+          `/payment-result?status=payment-failed&orderId=${orderId}&reason=${encodeURIComponent(
+            verifyData?.error || 'Payment verification failed.'
+          )}`,
+          { replace: true }
+        );
         return;
       }
 
@@ -217,26 +228,25 @@ export default function CheckoutPage() {
       }
       navigate(`/payment-result?status=success&orderId=${orderId}`, { replace: true });
     } catch (error) {
-      // If the user cancelled Razorpay modal, leave the order as pending (they can retry later)
-      if (orderId && error.message !== 'Payment cancelled') {
-        try {
-          const supabase = getSupabaseClient();
-          await supabase
-            .from('orders')
-            .update({ payment_status: 'pending', updated_at: new Date().toISOString() })
-            .eq('id', orderId);
-        } catch {
-          // Ignore cleanup errors
-        }
-      }
-
       const backendError = error.response?.data?.error;
       const msg = backendError || error.message || 'UPI payment failed';
 
+      if (orderId && error.message !== 'Payment cancelled') {
+        await api.post('/payments/mark-failed', {
+          order_id: orderId,
+          reason: msg,
+        }).catch(() => {});
+        navigate(
+          `/payment-result?status=payment-failed&orderId=${orderId}&reason=${encodeURIComponent(msg)}`,
+          { replace: true }
+        );
+        return;
+      }
+
       if (error.message === 'Payment cancelled') {
-        setFailure('Payment was cancelled. You can try again.');
+        setFailure('Payment was cancelled. You can try again.', 'payment-failed');
       } else {
-        setFailure(msg);
+        setFailure(msg, orderId ? 'payment-failed' : 'order-failed');
       }
     } finally {
       setProcessing(false);
@@ -391,7 +401,9 @@ export default function CheckoutPage() {
             <div className="flex gap-2 text-red-700">
               <AlertCircle size={16} className="mt-0.5 flex-shrink-0" />
               <div>
-                <p className="text-sm font-semibold">Checkout failed</p>
+                <p className="text-sm font-semibold">
+                  {failureType === 'payment-failed' ? 'Payment Failed' : 'Order Failed'}
+                </p>
                 <p className="text-xs mt-1">{errorMessage}</p>
               </div>
             </div>

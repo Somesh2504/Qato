@@ -4,8 +4,44 @@ const Razorpay = require('razorpay');
 const crypto = require('crypto');
 const supabase = require('../config/supabase');
 const authMiddleware = require('../middleware/authMiddleware');
+const { logError, logInfo, logWarn } = require('../utils/logger');
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
+
+function timingSafeHexEqual(a, b) {
+  if (!a || !b || typeof a !== 'string' || typeof b !== 'string') return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+/**
+ * Verify Razorpay Checkout payment signature:
+ * HMAC-SHA256(razorpay_order_id + '|' + razorpay_payment_id, secret)
+ */
+function verifyPaymentSignature(razorpayOrderId, razorpayPaymentId, signature, secret = process.env.RAZORPAY_KEY_SECRET) {
+  if (!razorpayOrderId || !razorpayPaymentId || !signature || !secret) return false;
+  const expectedSig = crypto
+    .createHmac('sha256', secret)
+    .update(`${razorpayOrderId}|${razorpayPaymentId}`)
+    .digest('hex');
+  return timingSafeHexEqual(expectedSig, signature);
+}
+
+/**
+ * Verify Razorpay Webhook X-Razorpay-Signature header:
+ * HMAC-SHA256(rawBody, RAZORPAY_WEBHOOK_SECRET)
+ */
+function verifyWebhookSignature(rawBody, signature, webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET) {
+  if (!rawBody || !signature || !webhookSecret) return false;
+  const payload = Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(String(rawBody), 'utf8');
+  const expectedSig = crypto
+    .createHmac('sha256', webhookSecret)
+    .update(payload)
+    .digest('hex');
+  return timingSafeHexEqual(expectedSig, signature);
+}
 
 // Lazy-init Razorpay so server boots even when keys are empty
 let _razorpay = null;
@@ -55,12 +91,11 @@ router.post('/verify', async (req, res) => {
 
   try {
     // Verify HMAC-SHA256 signature
-    const expectedSig = crypto
-      .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
-      .update(`${razorpay_order_id}|${razorpay_payment_id}`)
-      .digest('hex');
-
-    const signatureValid = expectedSig === razorpay_signature;
+    const signatureValid = verifyPaymentSignature(
+      razorpay_order_id,
+      razorpay_payment_id,
+      razorpay_signature
+    );
 
     // Fetch the order to get details for the transaction record
     let orderData = null;
@@ -99,6 +134,22 @@ router.post('/verify', async (req, res) => {
     }));
 
     if (!signatureValid) {
+      logWarn('payment_verify', 'Payment signature mismatch', {
+        orderId: orderData?.id || order_id || null,
+        razorpay_order_id,
+        razorpay_payment_id,
+      });
+
+      if (orderData && orderData.payment_status !== 'paid') {
+        await supabase
+          .from('orders')
+          .update({
+            payment_status: 'failed',
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', orderData.id);
+      }
+
       // Record failed transaction (non-blocking)
       await safeInsertTransaction({
         order_id: orderData?.id || null,
@@ -173,8 +224,149 @@ router.post('/verify', async (req, res) => {
 
     res.json({ success: true, order_id: orderData?.id || null });
   } catch (err) {
-    console.error('Payment verify error:', err);
+    logError('payment_verify', err, { razorpay_order_id, order_id });
     res.status(500).json({ error: 'Payment verification failed' });
+  }
+});
+
+// ── POST /api/payments/mark-failed (PUBLIC) ──────────────────────────────────
+// Marks a pending order as payment_status='failed' when checkout fails on client
+router.post('/mark-failed', async (req, res) => {
+  const { order_id, reason } = req.body || {};
+  if (!order_id) {
+    return res.status(400).json({ error: 'order_id is required' });
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('orders')
+      .update({
+        payment_status: 'failed',
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', order_id)
+      .eq('payment_status', 'pending')
+      .select('id, payment_status')
+      .maybeSingle();
+
+    if (error) {
+      logError('payment_mark_failed', error, { order_id, reason });
+      return res.status(400).json({ error: error.message });
+    }
+
+    logWarn('payment_mark_failed', 'Order payment marked failed', {
+      order_id,
+      reason: reason || 'client_failure',
+    });
+
+    res.json({ success: true, order: data || null });
+  } catch (err) {
+    logError('payment_mark_failed', err, { order_id });
+    res.status(500).json({ error: 'Failed to update payment status' });
+  }
+});
+
+// ── POST /api/payments/webhook (PUBLIC — Razorpay Server Webhook) ────────────
+// Verifies X-Razorpay-Signature header using HMAC-SHA256(rawBody, RAZORPAY_WEBHOOK_SECRET)
+router.post('/webhook', async (req, res) => {
+  const signature = req.headers['x-razorpay-signature'];
+  const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+
+  if (!webhookSecret) {
+    logError('razorpay_webhook', new Error('RAZORPAY_WEBHOOK_SECRET is not configured'));
+    return res.status(503).json({ error: 'Webhook secret not configured' });
+  }
+
+  const rawBody = req.rawBody || JSON.stringify(req.body || {});
+  if (!verifyWebhookSignature(rawBody, signature, webhookSecret)) {
+    logWarn('razorpay_webhook', 'Invalid webhook signature rejected');
+    return res.status(400).json({ error: 'Invalid webhook signature' });
+  }
+
+  const event = req.body?.event;
+  const paymentEntity = req.body?.payload?.payment?.entity;
+
+  if (!event || !paymentEntity) {
+    return res.status(400).json({ error: 'Invalid webhook payload' });
+  }
+
+  const razorpayOrderId = paymentEntity.order_id;
+  const razorpayPaymentId = paymentEntity.id;
+  const amountInRupees = paymentEntity.amount ? Number(paymentEntity.amount) / 100 : 0;
+
+  try {
+    const { data: orderData } = razorpayOrderId
+      ? await supabase
+          .from('orders')
+          .select('id, restaurant_id, total_amount, payment_status, razorpay_payment_id')
+          .eq('razorpay_order_id', razorpayOrderId)
+          .maybeSingle()
+      : { data: null };
+
+    if (event === 'payment.captured') {
+      if (orderData && orderData.payment_status !== 'paid') {
+        await supabase
+          .from('orders')
+          .update({
+            payment_status: 'paid',
+            razorpay_payment_id: razorpayPaymentId,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', orderData.id);
+      }
+
+      await safeInsertTransaction({
+        order_id: orderData?.id || null,
+        restaurant_id: orderData?.restaurant_id || null,
+        razorpay_order_id: razorpayOrderId || null,
+        razorpay_payment_id: razorpayPaymentId || null,
+        amount: orderData?.total_amount || amountInRupees,
+        currency: paymentEntity.currency || 'INR',
+        status: 'paid',
+        payment_method: paymentEntity.method || 'upi',
+        item_summary: [],
+      });
+
+      logInfo('razorpay_webhook', 'Processed payment.captured', {
+        orderId: orderData?.id || null,
+        razorpayOrderId,
+        razorpayPaymentId,
+      });
+    } else if (event === 'payment.failed') {
+      if (orderData && orderData.payment_status === 'pending') {
+        await supabase
+          .from('orders')
+          .update({
+            payment_status: 'failed',
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', orderData.id);
+      }
+
+      await safeInsertTransaction({
+        order_id: orderData?.id || null,
+        restaurant_id: orderData?.restaurant_id || null,
+        razorpay_order_id: razorpayOrderId || null,
+        razorpay_payment_id: razorpayPaymentId || null,
+        amount: orderData?.total_amount || amountInRupees,
+        currency: paymentEntity.currency || 'INR',
+        status: 'failed',
+        payment_method: paymentEntity.method || 'upi',
+        item_summary: [],
+      });
+
+      logWarn('razorpay_webhook', 'Processed payment.failed', {
+        orderId: orderData?.id || null,
+        razorpayOrderId,
+        razorpayPaymentId,
+        errorDescription: paymentEntity.error_description || null,
+      });
+    }
+
+    res.json({ received: true, event });
+  } catch (err) {
+    logError('razorpay_webhook', err, { event, razorpayOrderId, razorpayPaymentId });
+    res.status(500).json({ error: 'Webhook processing failed' });
   }
 });
 
@@ -224,9 +416,12 @@ router.post('/refund', authMiddleware, async (req, res) => {
 
     res.json({ success: true, refund, order: data });
   } catch (err) {
-    console.error('Refund error:', err);
+    logError('payment_refund', err, { orderId, razorpay_payment_id });
     res.status(500).json({ error: 'Refund failed' });
   }
 });
+
+router.verifyPaymentSignature = verifyPaymentSignature;
+router.verifyWebhookSignature = verifyWebhookSignature;
 
 module.exports = router;

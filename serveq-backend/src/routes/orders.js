@@ -3,6 +3,7 @@ const router = express.Router();
 const Razorpay = require('razorpay');
 const supabase = require('../config/supabase');
 const authMiddleware = require('../middleware/authMiddleware');
+const { logError } = require('../utils/logger');
 
 // ── Razorpay lazy-init (shared with payments.js pattern) ────────────────────
 let _razorpay = null;
@@ -259,7 +260,7 @@ router.post('/checkout', async (req, res) => {
 
     res.status(201).json(response);
   } catch (err) {
-    console.error('[checkout] Unhandled error:', err);
+    logError('orders_checkout', err, { restaurant_id, payment_type });
 
     // Razorpay-specific errors
     if (err.error?.description) {

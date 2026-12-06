@@ -52,10 +52,10 @@ const FEATURES = [
 
 const TESTIMONIALS = [
   {
-    name: 'Rajesh Kumar',
-    role: 'Owner, Spice Garden',
+    name: 'Rajesh Kumar (Sample)',
+    role: 'Owner, Spice Garden — Sample Preview',
     initials: 'RK',
-    text: 'QRAVE transformed how we take orders. Our efficiency went up 40% and customers love the QR experience!',
+    text: 'QRAVE streamlined how we take counter and dine-in orders with instant QR menus and live kitchen updates.',
   },
   {
     name: 'Priya Sharma',
@@ -298,7 +298,7 @@ export default function LandingPage() {
 
           <div className="hero-badge">
             <span className="hero-badge-dot" />
-            Trusted by 500+ restaurants across India
+            QR-First Ordering &amp; Kitchen OS
           </div>
 
           <h1 className="hero-title">
@@ -333,16 +333,16 @@ export default function LandingPage() {
 
           <div className="hero-stats">
             <div className="hero-stat">
-              <div className="hero-stat-value">500+</div>
-              <div className="hero-stat-label">Restaurants</div>
+              <div className="hero-stat-value">QR-First</div>
+              <div className="hero-stat-label">No App Download</div>
             </div>
             <div className="hero-stat">
-              <div className="hero-stat-value">50K+</div>
-              <div className="hero-stat-label">Orders Served</div>
+              <div className="hero-stat-value">Real-Time</div>
+              <div className="hero-stat-label">Kitchen &amp; Display Sync</div>
             </div>
             <div className="hero-stat">
-              <div className="hero-stat-value">4.9★</div>
-              <div className="hero-stat-label">User Rating</div>
+              <div className="hero-stat-value">3D / AR</div>
+              <div className="hero-stat-label">Interactive Dish Preview</div>
             </div>
           </div>
         </div>
@@ -471,10 +471,10 @@ export default function LandingPage() {
       <section className="testimonials-section">
         <div className="section-container">
           <div className="section-header scroll-animate animate-fade-in-up">
-            <div className="section-eyebrow">💬 Testimonials</div>
-            <h2 className="section-title">Loved by Restaurant Owners</h2>
+            <div className="section-eyebrow">💬 Sample Feedback</div>
+            <h2 className="section-title">Built for Restaurant Workflows</h2>
             <p className="section-desc">
-              See what restaurant owners across India have to say about QRAVE.
+              Sample preview quotes illustrating how QRAVE fits counter, dine-in, and takeaway setups.
             </p>
           </div>
 
@@ -508,8 +508,8 @@ export default function LandingPage() {
           <span className="cta-emoji animate-wiggle">🚀</span>
           <h2 className="cta-title">Ready to Transform Your Restaurant?</h2>
           <p className="cta-desc">
-            Join 500+ restaurant owners who have already switched to smart
-            QR ordering with QRAVE. Set up in minutes, completely free.
+            Switch to smart QR ordering with QRAVE. Set up your digital menu,
+            live kitchen queue, and UPI checkout in minutes.
           </p>
           <Link to="/signup" className="cta-btn">
             Register Your Restaurant
